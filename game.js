@@ -81,7 +81,8 @@ export function mountGame(canvas, opts = {}) {
         spell: null,
         discovered: [],
         flashT: 0,
-        arcs: []
+        arcs: [],
+        quality: 1
     };
 
     const cam = { x: 0, y: 0, tx: 0, ty: 0 };
@@ -551,6 +552,19 @@ export function mountGame(canvas, opts = {}) {
     function outline(w) { ctx.lineWidth = w; ctx.strokeStyle = C.ink; ctx.stroke(); }
 
     function drawTree(p) {
+        if (p.shake > 0) {
+            ctx.save();
+            ctx.translate(p.x, p.y);
+            ctx.rotate(Math.sin(S.t * 26) * 0.05 * p.shake);
+            ctx.translate(-p.x, -p.y);
+            drawTreeBody(p);
+            ctx.restore();
+            return;
+        }
+        drawTreeBody(p);
+    }
+
+    function drawTreeBody(p) {
         const s = p.s;
         const sway = Math.sin(S.t * 0.7 + p.x * 0.013) * 1.6 * s;
         ctx.save();
@@ -1031,15 +1045,15 @@ export function mountGame(canvas, opts = {}) {
         try { if (navigator.vibrate) navigator.vibrate(power > 0.6 ? 22 : 12); } catch (e) {}
         addDecal(x, y, R * 1.15, 2.6, 'light');
         addDecal(x, y, R * 0.8, 3.4, 'circle');
-        for (let i = 0; i < 12; i++) {
+        for (let i = 0; i < (S.quality === 0 ? 6 : 12); i++) {
             const pa = Math.random() * TAU;
             const ps = 40 + Math.random() * 120;
             spawnPart(x, y, Math.cos(pa) * ps, Math.sin(pa) * ps * 0.55 - 70, 0.9 + Math.random() * 0.8, 2.2 + Math.random() * 2.2, i % 2 ? '#ffd6e8' : '#ffffff', 'petal');
         }
         S.flashes = S.flashes || [];
-        S.flashes.push({ x, y, r: R, life: 0.38, max: 0.38, seed: Math.random() * TAU });
+        S.flashes.push({ x, y, r: R, life: 0.38, max: 0.38, seed: Math.random() * TAU, col: SP ? SP.rgb : [255, 246, 184] });
         // shards + sparks
-        const nShards = Math.round(16 + 16 * power);
+        const nShards = Math.round((16 + 16 * power) * (S.quality === 0 ? 0.45 : 1));
         for (let i = 0; i < nShards; i++) {
             const a = (i / nShards) * TAU + Math.random() * 0.4;
             const sp = 90 + Math.random() * 170 * (0.6 + power);
@@ -1049,6 +1063,14 @@ export function mountGame(canvas, opts = {}) {
             const a = Math.random() * TAU;
             const sp = 20 + Math.random() * 60;
             spawnPart(x, y, Math.cos(a) * sp, Math.sin(a) * sp * 0.5 - 40, 0.6 + Math.random() * 0.6, 2 + Math.random() * 3, '#fff6b8', 'dot');
+        }
+        if (S.quality !== 0) {
+            for (let i = 0; i < 7; i++) {
+                const a = Math.random() * TAU, rr = Math.random() * R * 0.5;
+                spawnPart(x + Math.cos(a) * rr, y + Math.sin(a) * rr * 0.5,
+                    Math.cos(a) * 22, -30 - Math.random() * 40, 1.1 + Math.random() * 0.7,
+                    5 + Math.random() * 6, i % 2 ? '#efe9dd' : '#d9d2c4', 'smoke');
+            }
         }
         // hit enemies
         const hit = [];
@@ -1085,6 +1107,11 @@ export function mountGame(canvas, opts = {}) {
                 e.kx += Math.cos(a) * 110;
                 e.ky += Math.sin(a) * 80;
             }
+        }
+        for (const p of props) {
+            if (!p.r) continue;
+            const dd = dist2(p.x, p.y, x, y);
+            if (dd < (R + 70) * (R + 70)) p.shake = Math.max(p.shake || 0, 1 - Math.sqrt(dd) / (R + 70));
         }
         S.rings = S.rings || [];
         S.rings.push({ x, y, r: 8, R: R * 1.6, life: 0.7, max: 0.7 });
@@ -1252,8 +1279,9 @@ export function mountGame(canvas, opts = {}) {
         S.rings.push({ x: cx, y: cy, r: 6, R: R * 0.85, life: 0.44, max: 0.44 });
         addDecal(cx, cy, R, frozen ? 9 : 4, frozen ? 'ice' : 'light');
         S.shake = Math.max(S.shake, frozen ? 9 : 5);
-        for (let i = 0; i < 32; i++) {
-            const a = (i / 32) * TAU + Math.random() * 0.2;
+        const nRing = S.quality === 0 ? 16 : 32;
+        for (let i = 0; i < nRing; i++) {
+            const a = (i / nRing) * TAU + Math.random() * 0.2;
             spawnPart(cx + Math.cos(a) * R * 0.55, cy + Math.sin(a) * R * 0.34,
                 Math.cos(a) * 180, Math.sin(a) * 100 - 40, 0.55, 2.8,
                 frozen ? '#dff3ff' : '#eaf6ff', frozen ? 'shard' : 'dot');
@@ -2201,6 +2229,36 @@ export function mountGame(canvas, opts = {}) {
         }
     }
 
+    function pushRect(o, x0, x1, y0, y1, pad) {
+        const ax0 = x0 - pad, ax1 = x1 + pad, ay0 = y0 - pad, ay1 = y1 + pad;
+        if (o.x <= ax0 || o.x >= ax1 || o.y <= ay0 || o.y >= ay1) return;
+        const dl = o.x - ax0, dr = ax1 - o.x, du = o.y - ay0, dd = ay1 - o.y;
+        const m = Math.min(dl, dr, du, dd);
+        if (m === dl) o.x = ax0;
+        else if (m === dr) o.x = ax1;
+        else if (m === du) o.y = ay0;
+        else o.y = ay1;
+    }
+
+    function pushEllipse(o, cx, cy, rx, ry, pad) {
+        const dx = (o.x - cx) / (rx + pad), dy = (o.y - cy) / (ry + pad);
+        const d = Math.hypot(dx, dy);
+        if (d < 1 && d > 0.0001) {
+            o.x = cx + dx / d * (rx + pad);
+            o.y = cy + dy / d * (ry + pad);
+        }
+    }
+
+    function solidPush(o, pad) {
+        for (const h of houses) pushRect(o, h.x - h.w / 2 - 4, h.x + h.w / 2 + 4, h.y - 24, h.y + 6, pad);
+        for (const st of stalls) pushRect(o, st.x - st.w / 2 - 6, st.x + st.w / 2 + 6, st.y - 24, st.y + 6, pad);
+        pushEllipse(o, WELL.x, WELL.y, 32, 15, pad);
+        pushRect(o, FORGE.x - 32, FORGE.x + 56, FORGE.y - 30, FORGE.y + 4, pad);
+        pushRect(o, farm.x - farm.w / 2, farm.x + farm.w / 2, farm.y - 30, farm.y + 32, pad);
+        pushRect(o, house.x - 62, house.x + 62, house.y - 24, house.y + 6, pad);
+        if (beast && !beast.dead) pushEllipse(o, beast.x, beast.y, 48, 22, pad + 4);
+    }
+
     function wallBlock(o, pad) {
         const t = 34;
         for (const wy of [VIL.y0, VIL.y1]) {
@@ -2680,7 +2738,7 @@ export function mountGame(canvas, opts = {}) {
         } else if (b.state === 'chase') {
             const dx = player.x - b.x, dy = player.y - b.y;
             b.ang = Math.atan2(dy, dx);
-            const sp = d > 120 ? 62 : 18;
+            const sp = d > 120 ? 62 : (d > 86 ? 20 : 0);
             b.x += dx / (d || 1) * sp * dt;
             b.y += dy / (d || 1) * sp * dt;
             b.cd -= dt;
@@ -2721,6 +2779,7 @@ export function mountGame(canvas, opts = {}) {
         b.x = clamp(b.x, 40, WORLD.w - 40);
         b.y = clamp(b.y, VIL.y1 + 40, WORLD.h - 30);
         if (inVillage(b.x, b.y)) b.y = VIL.y1 + 60;
+        solidPush(b, 26);
         const pdx = (b.x - pond.x) / (pond.rx + 40), pdy = (b.y - pond.y) / (pond.ry + 40);
         const pd = Math.hypot(pdx, pdy);
         if (pd < 1) {
@@ -2731,20 +2790,21 @@ export function mountGame(canvas, opts = {}) {
 
     function drawBeast() {
         const b = beast;
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
         if (!b || b.dead) return;
         const t = S.t;
         const K = 1.15;
         const breathe = Math.sin(t * 1.8) * 2;
         const hurt = b.hurt > 0;
         ctx.save();
+        ctx.globalAlpha = 1;
         ctx.translate(b.x, b.y);
         drawShadow(0, 0, 54, 17, 0.3);
         ctx.scale(K * (b.ang > Math.PI / 2 || b.ang < -Math.PI / 2 ? -1 : 1), K);
         ctx.translate(0, breathe);
-        const stone = b.grad || (b.grad = ctx.createLinearGradient(0, -80, 0, 0));
-        stone.addColorStop(0, hurt ? '#ffffff' : '#8f9c7e');
-        stone.addColorStop(0.55, hurt ? '#e8e2d0' : '#6d7a5e');
-        stone.addColorStop(1, hurt ? '#cfc6ad' : '#48523d');
+        const stone = hurt ? '#e8e2d0' : '#6d7a5e';
+        const stoneL = hurt ? '#ffffff' : '#8f9c7e';
         const dark = hurt ? '#d8d0b8' : '#3c4534';
         const ink = '#1a2018';
         ctx.strokeStyle = ink;
@@ -2767,6 +2827,9 @@ export function mountGame(canvas, opts = {}) {
         ctx.beginPath();
         ctx.ellipse(0, -52, 46, 27, 0, 0, TAU);
         ctx.fillStyle = stone; ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(0, -60, 40, 15, 0, 0, TAU);
+        ctx.fillStyle = stoneL; ctx.fill();
         // haunches
         ctx.beginPath(); ctx.arc(-28, -44, 17, 0, TAU);
         ctx.fillStyle = hurt ? '#e8e2d0' : '#5c6750'; ctx.fill(); ctx.stroke();
@@ -2996,6 +3059,7 @@ export function mountGame(canvas, opts = {}) {
         player.x = clamp(player.x, 20, WORLD.w - 20);
         player.y = clamp(player.y, 40, WORLD.h - 20);
         wallBlock(player, 10);
+        solidPush(player, 9);
         if (S.mode === 'arena') {
             const ax = player.x - gate.x, ay = player.y - (gate.y + 120);
             const ex = ax / 132, ey = ay / 190;
@@ -3014,11 +3078,16 @@ export function mountGame(canvas, opts = {}) {
             player.aim = Math.atan2(dy, dx);
             player.castGlow = clamp(c.charge / 1.15, 0, 1);
             if (!c.dinged && c.charge >= 1.1) { c.dinged = true; Audio.charge(1); }
-            if (Math.random() < 0.55) {
+            if (Math.random() < (S.quality === 0 ? 0.3 : 0.7)) {
                 const a = Math.random() * TAU;
-                const rr = 60 + Math.random() * 60;
-                spawnPart(player.x + Math.cos(a) * rr, player.y - 24 + Math.sin(a) * rr * 0.6,
-                    -Math.cos(a) * 150, -Math.sin(a) * 90, 0.42, 2.2, '#ffe86b', 'mote');
+                const rr = 70 + Math.random() * 70;
+                const ox = player.x + Math.cos(player.aim) * 30;
+                const oy = player.y - 30 + Math.sin(player.aim) * 30;
+                const sx2 = ox + Math.cos(a) * rr;
+                const sy2 = oy + Math.sin(a) * rr * 0.6;
+                const k2 = 150 / rr;
+                spawnPart(sx2, sy2, (ox - sx2) * k2 * 0.9, (oy - sy2) * k2 * 0.9, 0.34, 2.4,
+                    Math.random() < 0.5 ? '#ffe86b' : '#ffffff', 'mote');
             }
         } else {
             player.castGlow = Math.max(0, player.castGlow - dt * 2.4);
@@ -3067,6 +3136,7 @@ export function mountGame(canvas, opts = {}) {
             p.vx *= 0.98; p.vy *= 0.985;
             p.rot += p.spin * dt;
         }
+        for (const p of props) if (p.shake > 0) p.shake = Math.max(0, p.shake - dt * 1.6);
         for (let i = decals.length - 1; i >= 0; i--) {
             decals[i].life -= dt;
             if (decals[i].life <= 0) decals.splice(i, 1);
@@ -3581,14 +3651,28 @@ export function mountGame(canvas, opts = {}) {
             for (const f of S.flashes) {
                 const k = f.life / f.max;
                 const prog = 1 - k;
-                drawGlow(255, 250, 200, f.x, f.y, f.r * (1.5 + prog * 0.7), 0.55 * k * k);
+                const fc = f.col || [255, 246, 184];
+                const rr2 = f.r * (1.15 + prog * 1.0);
+                ctx.save();
+                ctx.globalAlpha = Math.min(1, k * 1.2);
+                const grd3 = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, rr2);
+                grd3.addColorStop(0, 'rgba(255,255,255,0.95)');
+                grd3.addColorStop(0.3, 'rgba(' + fc[0] + ',' + fc[1] + ',' + fc[2] + ',0.6)');
+                grd3.addColorStop(0.7, 'rgba(' + fc[0] + ',' + fc[1] + ',' + fc[2] + ',0.22)');
+                grd3.addColorStop(1, 'rgba(' + fc[0] + ',' + fc[1] + ',' + fc[2] + ',0)');
+                ctx.fillStyle = grd3;
+                ctx.beginPath();
+                ctx.arc(f.x, f.y, rr2, 0, TAU);
+                ctx.fill();
+                ctx.restore();
+                drawGlow(fc[0], fc[1], fc[2], f.x, f.y, f.r * (1.5 + prog * 0.7), 0.5 * k * k);
                 ctx.globalCompositeOperation = 'lighter';
                 ctx.globalAlpha = Math.max(0, k * 1.1 - 0.1);
                 ctx.fillStyle = '#ffffff';
                 ctx.beginPath();
                 ctx.ellipse(f.x, f.y - f.r * 0.08, f.r * 0.30 * k + 5, (f.r * 0.30 * k + 5) * 0.62, 0, 0, TAU);
                 ctx.fill();
-                const nb = 11;
+                const nb = S.quality === 0 ? 8 : 16;
                 for (let i = 0; i < nb; i++) {
                     const a = (i / nb) * TAU + (f.seed || 0);
                     const len = f.r * (0.85 + 0.55 * Math.abs(Math.sin(i * 2.3 + (f.seed || 0))));
@@ -3656,6 +3740,13 @@ export function mountGame(canvas, opts = {}) {
                 ctx.ellipse(0, 0, p.size, p.size * 0.55, 0, 0, TAU);
                 ctx.fill();
                 ctx.restore();
+                ctx.globalAlpha = 1;
+            } else if (p.kind === 'smoke') {
+                ctx.globalAlpha = 0.34 * k;
+                ctx.fillStyle = p.color;
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.size * (1.6 - k * 0.6), 0, TAU);
+                ctx.fill();
                 ctx.globalAlpha = 1;
             } else if (p.kind === 'mote') {
                 drawGlow(255, 240, 150, p.x, p.y, p.size * 3.2, 0.55 * k);
@@ -4091,7 +4182,7 @@ export function mountGame(canvas, opts = {}) {
 
         frameTimes += dt; frameCount++;
         if (frameCount >= 120) {
-            if (frameTimes / frameCount > 0.026 && !perfLow) { perfLow = true; resize(); }
+            if (frameTimes / frameCount > 0.026 && !perfLow) { perfLow = true; S.quality = 0; resize(); }
             frameTimes = 0; frameCount = 0;
         }
 
@@ -4131,6 +4222,8 @@ export function mountGame(canvas, opts = {}) {
             canvas.removeEventListener('pointercancel', onUp);
         },
         setMuted(v) { S.muted = v; Audio.setMuted(v); },
+        setQuality(q) { S.quality = q ? 1 : 0; },
+        quality() { return S.quality; },
         debugBurst(x, y, p) { burstAt(x, y, p === undefined ? 1 : p); },
         debugSeeds(n) { S.seeds = n; if (n >= 3) gate.open = true; },
         debugOrb(type) {
