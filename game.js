@@ -75,7 +75,13 @@ export function mountGame(canvas, opts = {}) {
         wave: 0,
         waveT: 0,
         banner: null,
-        hint: 1
+        hint: 1,
+        light: 1,
+        elem: null,
+        spell: null,
+        discovered: [],
+        flashT: 0,
+        arcs: []
     };
 
     const cam = { x: 0, y: 0, tx: 0, ty: 0 };
@@ -97,6 +103,11 @@ export function mountGame(canvas, opts = {}) {
     let house = { x: 820, y: 1300 };
     let terrain = null;
     let spawnPoint = { x: 1200, y: 1120 };
+    let cat = { x: 1200, y: 1160, vx: 0, vy: 0, ph: 0, alert: 0, bob: 0 };
+    let orbs = [];       // element orbs, light motes, recovered spells
+    let rival = null;    // سِراج
+    let bolts = [];      // سراج's hexes
+    let boss = null;     // الغول اللي تحت البوابة
 
 
     // hero spritesheet (Kenney Toon Characters 1, CC0, recoloured)
@@ -216,6 +227,9 @@ export function mountGame(canvas, opts = {}) {
             hit() { tone('square', 220, 160, 0.07, 0.05); },
             pickup() { tone('sine', 660, 660, 0.14, 0.11); tone('sine', 990, 990, 0.18, 0.08, 0.09); },
             hurt() { tone('sawtooth', 160, 60, 0.30, 0.13); noise(0.2, 0.08, 240, 0.8); },
+            meow() { tone('triangle', 620, 880, 0.10, 0.06); tone('triangle', 880, 520, 0.16, 0.05, 0.08); },
+            fuse() { [523, 784, 1046].forEach((f, i) => tone('sine', f, f, 0.22, 0.09, i * 0.06)); noise(0.3, 0.05, 1800, 1.2); },
+            roar() { tone('sawtooth', 90, 38, 0.8, 0.16); noise(0.7, 0.10, 180, 0.6); },
             win() { [523, 659, 784, 1046].forEach((f, i) => tone('triangle', f, f, 0.36, 0.09, i * 0.11)); }
         };
     })();
@@ -905,7 +919,7 @@ export function mountGame(canvas, opts = {}) {
 
     function addDecal(x, y, r, life, type) {
         decals.push({ x, y, r, life, max: life, type: type || 'light' });
-        if (decals.length > 40) decals.shift();
+        if (decals.length > 64) decals.shift();
     }
 
     function addFloatText(x, y, txt, color) {
@@ -963,10 +977,11 @@ export function mountGame(canvas, opts = {}) {
         ctx.restore();
     }
 
-    function burstAt(x, y, power) {
+    function burstAt(x, y, power, spell) {
         if (window.__logBurst) console.log('BURST ' + Math.round(performance.now()) + ' p=' + power.toFixed(2));
-        const R = 46 + 62 * power;
-        const dmg = power > 0.75 ? 3 : power > 0.34 ? 2 : 1;
+        const SP = spell && SPELLS[spell] ? SPELLS[spell] : null;
+        const R = (46 + 62 * power) * (SP ? SP.r : 1);
+        const dmg = (power > 0.75 ? 3 : power > 0.34 ? 2 : 1) * (SP ? SP.dmg : 1) * lightMul();
         S.shake = Math.max(S.shake, 3 + 7 * power);
         S.zoom = 1.035;
         S.hitStop = 0.055 + 0.05 * power;
@@ -995,11 +1010,66 @@ export function mountGame(canvas, opts = {}) {
             spawnPart(x, y, Math.cos(a) * sp, Math.sin(a) * sp * 0.5 - 40, 0.6 + Math.random() * 0.6, 2 + Math.random() * 3, '#fff6b8', 'dot');
         }
         // hit enemies
+        const hit = [];
         for (const e of enemies) {
             if (e.dead) continue;
             const d = Math.sqrt(dist2(e.x, e.y - 6, x, y));
             if (d < R + e.r) {
                 damageEnemy(e, dmg, x, y);
+                hit.push(e);
+            }
+        }
+        if (rival) {
+            const dr = Math.sqrt(dist2(rival.x, rival.y - 30, x, y));
+            if (dr < R + 16) damageRival(dmg, x, y);
+        }
+        if (boss && !boss.dead) {
+            const db = Math.sqrt(dist2(boss.x, boss.y - 70, x, y));
+            if (db < R + 46) damageBoss(dmg);
+        }
+        if (SP) {
+            const push = spell === 'steam' || spell === 'tide' ? 190 : spell === 'gale' ? 260 : 90;
+            for (const e of hit) {
+                const a = Math.atan2(e.y - y, e.x - x);
+                e.kx += Math.cos(a) * push;
+                e.ky += Math.sin(a) * push * 0.7;
+                if (spell === 'frost' || spell === 'steam') e.slow = Math.max(e.slow || 0, spell === 'frost' ? 4.2 : 2.2);
+            }
+            if (spell === 'storm') {
+                const near = enemies.filter(e => !e.dead && e !== undefined && dist2(e.x, e.y, x, y) < 300 * 300)
+                    .sort((a, b) => dist2(a.x, a.y, x, y) - dist2(b.x, b.y, x, y)).slice(0, 3);
+                S.arcs = S.arcs || [];
+                let px = x, py = y;
+                for (const e of near) {
+                    S.arcs.push({ x1: px, y1: py, x2: e.x, y2: e.y - 10, life: 0.26, max: 0.26 });
+                    damageEnemy(e, dmg * 0.75, x, y);
+                    px = e.x; py = e.y - 10;
+                }
+                if (!near.length) S.arcs.push({ x1: x, y1: y, x2: x, y2: y - 40, life: 0.2, max: 0.2 });
+            }
+            if (spell === 'flame') {
+                addDecal(x, y, R * 0.9, 20, 'burn');
+                for (let i = 0; i < 10; i++) {
+                    const a = Math.random() * TAU;
+                    spawnPart(x, y, Math.cos(a) * 50, -40 - Math.random() * 70, 0.9, 3, i % 2 ? '#ff9b4d' : '#ffd166', 'mote');
+                }
+            } else if (spell === 'frost') {
+                addDecal(x, y, R * 1.0, 14, 'ice');
+                for (let i = 0; i < 14; i++) {
+                    const a = (i / 14) * TAU;
+                    spawnPart(x, y, Math.cos(a) * 70, Math.sin(a) * 40 - 50, 0.9, 2.6, '#dff3ff', 'shard');
+                }
+            } else if (spell === 'steam' || spell === 'tide') {
+                addDecal(x, y, R * 1.1, 9, 'wet');
+                for (let i = 0; i < 14; i++) {
+                    const a = Math.random() * TAU;
+                    spawnPart(x, y, Math.cos(a) * 60, -50 - Math.random() * 50, 1.1, 3.4, '#eaf6ff', 'dot');
+                }
+            } else if (spell === 'storm' || spell === 'gale') {
+                for (let i = 0; i < 12; i++) {
+                    const a = (i / 12) * TAU;
+                    spawnPart(x, y, Math.cos(a) * 150, Math.sin(a) * 60 - 60, 0.5, 2.2, '#dff5e2', 'shard');
+                }
             }
         }
         S.rings = S.rings || [];
@@ -1034,8 +1104,15 @@ export function mountGame(canvas, opts = {}) {
         player.aim = aim;
         const sx = player.x + Math.cos(aim) * 32;
         const sy = player.y - 30 + Math.sin(aim) * 32;
+        let spell = null;
+        if (S.spell && S.spell.casts > 0) {
+            spell = S.spell.key;
+            S.spell.casts--;
+            if (S.spell.casts <= 0) S.spell = null;
+        }
+        lightSpend(0.10 + 0.10 * power);
         shots.push({
-            x: sx, y: sy, tx, ty, power,
+            x: sx, y: sy, tx, ty, power, spell,
             sx, sy, t: 0,
             dur: Math.max(0.16, Math.min(0.42, Math.sqrt(dist2(sx, sy, tx, ty)) / 620)),
             trail: []
@@ -1064,7 +1141,670 @@ export function mountGame(canvas, opts = {}) {
             const rr = 210 + Math.random() * 80;
             spawnEnemy(k, cx + Math.cos(a) * rr, cy + Math.sin(a) * rr * 0.7);
         });
+        if (S.wave === 2) spawnRival();
     }
+    // ---------- element + spell tables ----------
+    const ELEMS = {
+        fire: { name: 'نار', col: '#ff7a3d', col2: '#ffd166', rgb: [255, 122, 61] },
+        water: { name: 'ماء', col: '#43b8e8', col2: '#9fe4f7', rgb: [67, 184, 232] },
+        wind: { name: 'ريح', col: '#bfe8c8', col2: '#ffffff', rgb: [191, 232, 200] }
+    };
+    const SPELLS = {
+        steam: { name: 'بخار', col: '#dfe9ff', dmg: 1.15, r: 1.3, casts: 5, rgb: [223, 233, 255] },
+        storm: { name: 'عاصفة', col: '#a9d4ff', dmg: 1.4, r: 1.15, casts: 5, rgb: [169, 212, 255] },
+        frost: { name: 'صقيع', col: '#bfe9ff', dmg: 1.0, r: 1.35, casts: 6, rgb: [191, 233, 255] },
+        flame: { name: 'لهب', col: '#ff9b4d', dmg: 1.75, r: 1.2, casts: 4, rgb: [255, 155, 77] },
+        tide: { name: 'طوفان', col: '#5fc6f0', dmg: 1.3, r: 1.4, casts: 4, rgb: [95, 198, 240] },
+        gale: { name: 'زوبعة', col: '#dff5e2', dmg: 1.5, r: 1.2, casts: 4, rgb: [223, 245, 226] }
+    };
+    const FUSE = { 'fire+water': 'steam', 'fire+wind': 'storm', 'water+wind': 'frost' };
+
+    function lightMul() { return S.light < 0.3 ? 0.62 + S.light * 0.9 : 1; }
+    function lightAdd(v) { S.light = clamp((S.light === undefined ? 1 : S.light) + v, 0, 1); }
+    function lightSpend(v) { S.light = clamp((S.light === undefined ? 1 : S.light) - v, 0, 1); }
+
+    function lightTick(dt) {
+        const casting = !!(input.cast && input.cast.held);
+        S.light = clamp((S.light === undefined ? 1 : S.light) + (casting ? 0.012 : 0.062) * dt, 0, 1);
+    }
+
+    function hurtPlayer(n) {
+        if (player.invuln > 0 || S.mode === 'down') return;
+        player.invuln = 1.9;
+        S.hp -= n;
+        S.hurtFlash = 1;
+        S.shake = Math.max(S.shake, 9);
+        lightSpend(0.07);
+        Audio.hurt();
+        if (S.hp <= 0) { S.hp = 0; setMode('down'); S.downT = 0; }
+    }
+
+    // ---------- orbs: عناصر + ضو + تعاويذ مستردّة ----------
+    function spawnOrb(type, x, y) {
+        if (orbs.length > 16) return;
+        orbs.push({ type, x, y, ph: Math.random() * TAU, life: type === 'light' ? 11 : 30, got: false });
+    }
+
+    function orbDropAt(x, y) {
+        const types = ['fire', 'water', 'wind'];
+        let type;
+        if (S.elem) {
+            const others = types.filter(t => t !== S.elem);
+            type = Math.random() < 0.72 ? others[(Math.random() * others.length) | 0] : S.elem;
+        } else type = types[(Math.random() * 3) | 0];
+        spawnOrb(type, x, y);
+    }
+
+    function grantSpell(key, at) {
+        S.elem = null;
+        const sp = SPELLS[key];
+        S.spell = { key, casts: sp.casts };
+        if (S.discovered.indexOf(key) < 0) S.discovered.push(key);
+        S.banner = { text: 'تعويذة جديدة: ' + sp.name, t: 2.1 };
+        S.flashT = 0.45;
+        S.shake = Math.max(S.shake, 4);
+        Audio.fuse();
+        const ox = at && at.x !== undefined ? at.x : player.x;
+        const oy = at && at.y !== undefined ? at.y : player.y;
+        for (let i = 0; i < 22; i++) {
+            const a = Math.random() * TAU, sp2 = 60 + Math.random() * 140;
+            spawnPart(ox, oy - 12, Math.cos(a) * sp2, Math.sin(a) * sp2 - 45, 0.85, 2.6, sp.col, 'mote');
+        }
+        addDecal(ox, oy, 70, 1.6, 'circle');
+    }
+
+    function pickupOrb(o) {
+        o.got = true;
+        const t = o.type;
+        lightAdd(0.1);
+        Audio.pickup();
+        if (t === 'light') {
+            lightAdd(0.26);
+            addFloatText(o.x, o.y - 26, 'ضو', '#fff6b8');
+            for (let i = 0; i < 10; i++) {
+                const a = Math.random() * TAU;
+                spawnPart(o.x, o.y - 10, Math.cos(a) * 50, Math.sin(a) * 50 - 30, 0.6, 2.2, '#fff6b8', 'mote');
+            }
+            return;
+        }
+        if (t.indexOf('spell:') === 0) {
+            grantSpell(t.slice(6), o);
+            return;
+        }
+        if (S.spell) {
+            S.spell.casts = Math.min(9, S.spell.casts + 2);
+            addFloatText(o.x, o.y - 26, '+' + 2, SPELLS[S.spell.key].col);
+            return;
+        }
+        if (!S.elem) {
+            S.elem = t;
+            addFloatText(o.x, o.y - 26, ELEMS[t].name, ELEMS[t].col2);
+            S.banner = { text: 'معاك ' + ELEMS[t].name + ' — هات عنصر تاني', t: 1.7 };
+            for (let i = 0; i < 12; i++) {
+                const a = Math.random() * TAU;
+                spawnPart(o.x, o.y - 10, Math.cos(a) * 55, Math.sin(a) * 55 - 35, 0.7, 2.4, ELEMS[t].col, 'mote');
+            }
+            return;
+        }
+        if (S.elem === t) {
+            grantSpell(t === 'fire' ? 'flame' : t === 'water' ? 'tide' : 'gale', o);
+            return;
+        }
+        const key = FUSE[S.elem + '+' + t] || FUSE[t + '+' + S.elem];
+        if (key) grantSpell(key, o);
+        else S.elem = t;
+    }
+
+    function updateOrbs(dt) {
+        for (let i = orbs.length - 1; i >= 0; i--) {
+            const o = orbs[i];
+            o.ph += dt;
+            o.life -= dt;
+            if (o.got || o.life <= 0) { orbs.splice(i, 1); continue; }
+            const reach = 24 + (S.seeds >= 1 ? 8 : 0);
+            if (dist2(o.x, o.y - 10, player.x, player.y - 12) < reach * reach) pickupOrb(o);
+        }
+        S.orbT = (S.orbT === undefined ? 5 : S.orbT) - dt;
+        if (S.orbT <= 0) {
+            S.orbT = 8 + Math.random() * 5;
+            let n = 0;
+            for (const o of orbs) if (o.type !== 'light') n++;
+            if (n < 3) {
+                const a = Math.random() * TAU, rr = 170 + Math.random() * 200;
+                orbDropAt(clamp(player.x + Math.cos(a) * rr, 60, WORLD.w - 60), clamp(player.y + Math.sin(a) * rr, 90, WORLD.h - 60));
+            }
+        }
+        if (boss && !boss.dead) {
+            S.moteT = (S.moteT === undefined ? 2 : S.moteT) - dt;
+            if (S.moteT <= 0) {
+                S.moteT = 3.4;
+                const a = Math.random() * TAU, rr = 80 + Math.random() * 140;
+                spawnOrb('light', clamp(player.x + Math.cos(a) * rr, 40, WORLD.w - 40), clamp(player.y + Math.sin(a) * rr, 60, WORLD.h - 40));
+            }
+        }
+    }
+
+    // ---------- نُقطة: القطة الرفيقة ----------
+    function updateCat(dt) {
+        cat.ph += dt;
+        const a = S.t * 0.85;
+        let tx = player.x + Math.cos(a) * 30;
+        let ty = player.y + 12 + Math.sin(a) * 14;
+        let best = null, bd = 210 * 210;
+        for (const s of seeds) {
+            if (s.got) continue;
+            const d = dist2(s.x, s.y, player.x, player.y);
+            if (d < bd) { bd = d; best = s; }
+        }
+        for (const o of orbs) {
+            if (o.got || o.type === 'light') continue;
+            const d = dist2(o.x, o.y, player.x, player.y);
+            if (d < bd * 0.55) { bd = d * 2; best = o; }
+        }
+        if (best) { tx = best.x; ty = best.y - 6; }
+        let danger = null, dd = 135 * 135;
+        for (const e of enemies) {
+            if (e.dead) continue;
+            const d = dist2(e.x, e.y, player.x, player.y);
+            if (d < dd) { dd = d; danger = e; }
+        }
+        if (danger) {
+            const dot = Math.cos(player.aim) * (danger.x - player.x) + Math.sin(player.aim) * (danger.y - player.y);
+            if (dot < 0 || dd < 62 * 62) {
+                if (cat.alert <= 0.02) {
+                    Audio.meow();
+                    addFloatText(cat.x, cat.y - 34, 'خد بالك!', '#ffd166');
+                }
+                cat.alert = 1.3;
+                tx = player.x + (danger.x - player.x) * 0.32;
+                ty = player.y + (danger.y - player.y) * 0.32;
+            }
+        }
+        cat.alert = Math.max(0, cat.alert - dt);
+        const dx = tx - cat.x, dy = ty - cat.y;
+        const d = Math.hypot(dx, dy) || 1;
+        const sp = best ? 210 : 118;
+        const k = 1 - Math.pow(0.0005, dt);
+        cat.vx = lerp(cat.vx, dx / d * Math.min(sp, d * 6), k);
+        cat.vy = lerp(cat.vy, dy / d * Math.min(sp, d * 6), k);
+        cat.x += cat.vx * dt;
+        cat.y += cat.vy * dt;
+        cat.bob += dt * (2.4 + Math.hypot(cat.vx, cat.vy) * 0.05);
+        for (const s of seeds) {
+            if (s.got) continue;
+            if (dist2(cat.x, cat.y, s.x, s.y - 12) < 17 * 17) collectSeed(s, true);
+        }
+        for (const o of orbs) {
+            if (o.got || o.type === 'light') continue;
+            if (dist2(cat.x, cat.y, o.x, o.y - 10) < 16 * 16) pickupOrb(o);
+        }
+    }
+
+    // ---------- سِراج: الساحر المنافس ----------
+    function spawnRival() {
+        if (rival) return;
+        let stolen = null;
+        if (S.spell) { stolen = { kind: 'spell', key: S.spell.key }; S.spell = null; }
+        else if (S.elem) { stolen = { kind: 'elem', type: S.elem }; S.elem = null; }
+        const a = Math.random() * TAU;
+        rival = {
+            x: clamp(gate.x + Math.cos(a) * 200, 60, WORLD.w - 60),
+            y: clamp(gate.y + 130 + Math.sin(a) * 60, 80, WORLD.h - 80),
+            hp: 6, maxHp: 6, hurt: 0, t: 0, cd: 1.8, flee: 16, ph: Math.random() * TAU, dead: false, stolen
+        };
+        S.banner = { text: stolen ? 'سِراج خد تعويذتك — غلبه' : 'سِراج وصل', t: 2.3 };
+        Audio.cast(0.6);
+    }
+
+    function damageRival(dmg, fx, fy) {
+        if (!rival || rival.dead) return;
+        rival.hp -= dmg;
+        rival.hurt = 0.14;
+        Audio.hit();
+        if (rival.hp <= 0) killRival();
+    }
+
+    function killRival() {
+        const r = rival;
+        if (!r) return;
+        for (let i = 0; i < 26; i++) {
+            const a = Math.random() * TAU, sp = 70 + Math.random() * 150;
+            spawnPart(r.x, r.y - 30, Math.cos(a) * sp, Math.sin(a) * sp - 50, 0.8, 2.8, i % 2 ? '#8a55d0' : '#f0c04a', 'mote');
+        }
+        if (r.stolen) {
+            if (r.stolen.kind === 'spell') grantSpell(r.stolen.key, r);
+            else {
+                S.elem = r.stolen.type;
+                addFloatText(r.x, r.y - 48, 'رجعت: ' + ELEMS[r.stolen.type].name, ELEMS[r.stolen.type].col2);
+            }
+        } else {
+            spawnOrb('fire', r.x, r.y);
+        }
+        seeds.push({ x: r.x, y: r.y + 10, got: false, ph: Math.random() * TAU });
+        addFloatText(r.x, r.y - 66, 'سِراج انهزم', '#fff6b8');
+        S.shake = Math.max(S.shake, 6);
+        rival = null;
+    }
+
+    function updateRival(dt) {
+        if (!rival) return;
+        const r = rival;
+        r.t += dt;
+        r.hurt = Math.max(0, r.hurt - dt);
+        r.flee -= dt;
+        const dx = player.x - r.x, dy = player.y - r.y;
+        const d = Math.hypot(dx, dy) || 1;
+        const sp = d > 145 ? 66 : -46;
+        r.x = clamp(r.x + dx / d * sp * dt, 30, WORLD.w - 30);
+        r.y = clamp(r.y + dy / d * sp * dt, 50, WORLD.h - 30);
+        r.cd -= dt;
+        if (r.cd <= 0 && d < 320) {
+            r.cd = 2.0 + Math.random() * 0.9;
+            bolts.push({ x: r.x, y: r.y - 46, tx: player.x, ty: player.y - 10, t: 0, dur: 0.8 });
+            Audio.cast(0.45);
+        }
+        if (r.flee <= 0) {
+            for (let i = 0; i < 18; i++) {
+                const a = Math.random() * TAU;
+                spawnPart(r.x, r.y - 30, Math.cos(a) * 90, Math.sin(a) * 90 - 40, 0.75, 3, '#8a55d0', 'mote');
+            }
+            if (r.stolen) {
+                if (r.stolen.kind === 'spell') spawnOrb('spell:' + r.stolen.key, r.x, r.y);
+                else spawnOrb(r.stolen.type, r.x, r.y);
+            }
+            addFloatText(r.x, r.y - 60, 'هرب بالتعويذة', '#ffb0b0');
+            rival = null;
+        }
+    }
+
+    // ---------- الغول اللي تحت البوابة ----------
+    function spawnBoss() {
+        if (boss) return;
+        boss = { x: gate.x, y: gate.y + 200, hp: 18, maxHp: 18, hurt: 0, t: 0, fade: 0.2, dead: false, lung: 3.6, charging: 0 };
+        S.banner = { text: 'الغول اللي تحت البوابة', t: 2.8 };
+        S.shake = Math.max(S.shake, 10);
+        Audio.roar();
+    }
+
+    function damageBoss(dmg) {
+        if (!boss || boss.dead) return;
+        if (boss.fade < 0.5) {
+            addFloatText(boss.x, boss.y - 90, 'مش باين في الضلمة', '#cfd8ff');
+            return;
+        }
+        boss.hp -= dmg;
+        boss.hurt = 0.13;
+        Audio.hit();
+        if (boss.hp <= 0) {
+            boss.dead = true;
+            for (let i = 0; i < 40; i++) {
+                const a = Math.random() * TAU, sp = 60 + Math.random() * 180;
+                spawnPart(boss.x, boss.y - 50, Math.cos(a) * sp, Math.sin(a) * sp - 60, 1.0, 3.2, i % 3 ? '#ffb347' : '#fff6b8', 'mote');
+            }
+            addDecal(boss.x, boss.y, 140, 6, 'burn');
+            S.shake = Math.max(S.shake, 14);
+            S.flashT = 0.5;
+            addFloatText(boss.x, boss.y - 110, 'الغول وقع', '#fff6b8');
+        }
+    }
+
+    function updateBoss(dt) {
+        if (!boss || boss.dead) return;
+        const b = boss;
+        b.t += dt;
+        b.hurt = Math.max(0, b.hurt - dt);
+        const lit = S.light > 0.32;
+        b.fade = lerp(b.fade, lit ? 1 : 0.12, 1 - Math.pow(0.03, dt));
+        const dx = player.x - b.x, dy = player.y - b.y;
+        const d = Math.hypot(dx, dy) || 1;
+        if (lit) {
+            if (d > 54) {
+                b.x += dx / d * 27 * dt;
+                b.y += dy / d * 27 * dt;
+            }
+            b.charging = 0;
+        } else {
+            b.lung -= dt;
+            if (b.lung <= 0) {
+                b.lung = 3.4;
+                b.charging = 0.55;
+                b.lx = player.x;
+                b.ly = player.y;
+                Audio.cast(0.8);
+            }
+            if (b.charging > 0) {
+                b.charging -= dt;
+                if (b.charging <= 0 && b.lx !== undefined) {
+                    b.x = b.lx;
+                    b.y = b.ly;
+                    S.shake = Math.max(S.shake, 8);
+                    for (let i = 0; i < 20; i++) {
+                        const a = Math.random() * TAU;
+                        spawnPart(b.x, b.y - 40, Math.cos(a) * 90, Math.sin(a) * 90 - 30, 0.65, 3, '#3a2b52', 'dot');
+                    }
+                    if (dist2(b.x, b.y, player.x, player.y) < 74 * 74) hurtPlayer(1);
+                }
+            }
+        }
+        b.x = clamp(b.x, 40, WORLD.w - 40);
+        b.y = clamp(b.y, 70, WORLD.h - 30);
+        if (d < 46 && lit) hurtPlayer(1);
+    }
+
+    function collectSeed(s, byCat) {
+        if (s.got) return;
+        s.got = true;
+        S.seeds++;
+        lightAdd(0.3);
+        Audio.pickup();
+        addFloatText(s.x, s.y - 34, S.seeds === 1 ? 'دايرة أوسع' : S.seeds === 2 ? 'تجميع أسرع' : 'البوابة فتحت', '#fff6b8');
+        for (let i = 0; i < 16; i++) {
+            const a = Math.random() * TAU, sp = 40 + Math.random() * 90;
+            spawnPart(s.x, s.y - 14, Math.cos(a) * sp, Math.sin(a) * sp - 30, 0.7, 2.6, '#fff6b8', 'mote');
+        }
+        if (byCat) addFloatText(cat.x, cat.y - 40, 'نُقطة جابتها', '#ffd166');
+        orbDropAt(s.x + (Math.random() - 0.5) * 26, s.y + 14);
+        if (S.seeds >= 3) { gate.open = true; S.banner = { text: 'البوابة فتحت', t: 2.2 }; }
+    }
+
+    // ---------- drawing: نُقطة، سِراج، الغول، العناصر ----------
+    function drawOrb(o) {
+        const t = S.t;
+        const isSpell = o.type.indexOf('spell:') === 0;
+        const key = isSpell ? o.type.slice(6) : null;
+        const light = o.type === 'light';
+        const rgb = light ? [255, 246, 184] : isSpell ? SPELLS[key].rgb : ELEMS[o.type].rgb;
+        const col = light ? '#fff6b8' : isSpell ? SPELLS[key].col : ELEMS[o.type].col;
+        const col2 = light ? '#ffffff' : isSpell ? '#ffffff' : ELEMS[o.type].col2;
+        const bob = Math.sin(t * 2.6 + o.ph) * 3.2;
+        const r = isSpell ? 8.5 : light ? 5 : 7;
+        ctx.save();
+        ctx.translate(o.x, o.y);
+        drawShadow(0, 0, 8, 3, 0.16);
+        drawGlow(rgb[0], rgb[1], rgb[2], 0, -13 + bob, isSpell ? 48 : 34, 0.55 + 0.12 * Math.sin(t * 3 + o.ph));
+        ctx.translate(0, -13 + bob);
+        // spinning ring
+        ctx.save();
+        ctx.rotate(t * (isSpell ? 2.2 : 1.4));
+        ctx.strokeStyle = col2;
+        ctx.globalAlpha = 0.75;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, r + 5, (r + 5) * 0.45, 0, 0, TAU);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.restore();
+        // core
+        const grd = ctx.createRadialGradient(-r * 0.3, -r * 0.4, 0.5, 0, 0, r);
+        grd.addColorStop(0, '#ffffff');
+        grd.addColorStop(0.55, col2);
+        grd.addColorStop(1, col);
+        ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU);
+        ctx.fillStyle = grd; ctx.fill();
+        ctx.strokeStyle = C.ink; ctx.lineWidth = 1.6; ctx.stroke();
+        if (isSpell) {
+            ctx.beginPath(); ctx.arc(0, 0, r * 0.42, 0, TAU);
+            ctx.fillStyle = '#ffffff'; ctx.fill();
+        }
+        ctx.restore();
+    }
+
+    function drawCat() {
+        const t = S.t;
+        const spd = Math.hypot(cat.vx, cat.vy);
+        const face = cat.vx < -6 ? -1 : 1;
+        const bob = Math.sin(cat.bob) * (spd > 24 ? 2.2 : 0.9);
+        const tail = Math.sin(t * 6 + cat.ph) * 0.6;
+        ctx.save();
+        ctx.translate(cat.x, cat.y);
+        drawShadow(0, 0, 12, 4, 0.22);
+        ctx.translate(0, -bob);
+        ctx.save();
+        ctx.scale(face * 1.35, 1.35);
+        // tail
+        ctx.beginPath();
+        ctx.moveTo(-6.5, -5);
+        ctx.quadraticCurveTo(-16, -7 + tail * 3, -13, -18 + tail * 5);
+        ctx.strokeStyle = '#e3a85f';
+        ctx.lineWidth = 2.6;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        // body
+        ctx.beginPath();
+        ctx.ellipse(0, -5.2, 7.8, 5.6, 0, 0, TAU);
+        ctx.fillStyle = '#f6cf93'; ctx.fill();
+        ctx.strokeStyle = C.ink; ctx.lineWidth = 1.8; ctx.stroke();
+        // chest patch
+        ctx.beginPath();
+        ctx.ellipse(2.6, -4.4, 3.2, 3.4, 0, 0, TAU);
+        ctx.fillStyle = '#fff4dd'; ctx.fill();
+        // legs
+        ctx.strokeStyle = '#e3a85f'; ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(-4.4, -2); ctx.lineTo(-4.4, 0.8);
+        ctx.moveTo(4.2, -2); ctx.lineTo(4.2, 0.8);
+        ctx.stroke();
+        // head
+        ctx.beginPath(); ctx.arc(5.8, -10.4, 5, 0, TAU);
+        ctx.fillStyle = '#fadbac'; ctx.fill();
+        ctx.strokeStyle = C.ink; ctx.lineWidth = 1.8; ctx.stroke();
+        // ears
+        ctx.beginPath();
+        ctx.moveTo(2.6, -14); ctx.lineTo(3.6, -19.2); ctx.lineTo(6.6, -15.2); ctx.closePath();
+        ctx.moveTo(7, -15); ctx.lineTo(10, -18.2); ctx.lineTo(10, -13.4); ctx.closePath();
+        ctx.fillStyle = '#fadbac'; ctx.fill();
+        ctx.strokeStyle = C.ink; ctx.lineWidth = 1.6; ctx.stroke();
+        // eyes
+        const alert = cat.alert > 0;
+        ctx.fillStyle = alert ? '#ffe86b' : '#2b3a2b';
+        ctx.beginPath(); ctx.arc(4.7, -10.6, 1.2, 0, TAU); ctx.fill();
+        ctx.beginPath(); ctx.arc(7.9, -10.6, 1.2, 0, TAU); ctx.fill();
+        // nose + collar
+        ctx.fillStyle = '#e07a8a';
+        ctx.beginPath(); ctx.arc(6.3, -8.2, 0.95, 0, TAU); ctx.fill();
+        ctx.strokeStyle = '#6b4bd6'; ctx.lineWidth = 1.7;
+        ctx.beginPath(); ctx.arc(4.6, -7.6, 4.6, 0.3, Math.PI - 0.15); ctx.stroke();
+        ctx.restore();
+        if (alert) {
+            const p = 0.55 + 0.45 * Math.sin(t * 12);
+            ctx.globalAlpha = p;
+            ctx.beginPath(); ctx.arc(0, -34, 8.6, 0, TAU);
+            ctx.fillStyle = 'rgba(255,209,102,0.95)'; ctx.fill();
+            ctx.strokeStyle = C.ink; ctx.lineWidth = 1.8; ctx.stroke();
+            label('!', 0, -34, 12, '#3a2a10');
+            ctx.globalAlpha = 1;
+        }
+        ctx.restore();
+    }
+
+    function drawRival() {
+        const r = rival, t = S.t;
+        const bob = Math.sin(t * 3 + r.ph) * 2.4;
+        const H = 62;
+        ctx.save();
+        ctx.translate(r.x, r.y);
+        drawShadow(0, 0, 16, 5.5, 0.24);
+        drawGlow(168, 90, 220, 0, -46, 48, 0.16);
+        ctx.translate(0, -bob);
+        // cloak
+        ctx.beginPath();
+        ctx.moveTo(-13, 0);
+        ctx.quadraticCurveTo(-10, -H * 0.62, 0, -H * 0.66);
+        ctx.quadraticCurveTo(10, -H * 0.62, 13, 0);
+        ctx.quadraticCurveTo(0, 5.5, -13, 0);
+        ctx.closePath();
+        ctx.fillStyle = r.hurt > 0 ? '#ffffff' : '#a8344a';
+        ctx.fill();
+        ctx.strokeStyle = C.ink; ctx.lineWidth = 2.2; ctx.stroke();
+        ctx.strokeStyle = '#f0c04a'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(-11, -6); ctx.quadraticCurveTo(0, -1, 11, -6); ctx.stroke();
+        // face
+        ctx.beginPath(); ctx.ellipse(0, -H * 0.68, 7.6, 7.2, 0, 0, TAU);
+        ctx.fillStyle = '#2a1b2e'; ctx.fill();
+        const gl = 0.55 + 0.45 * Math.sin(t * 5);
+        ctx.fillStyle = 'rgba(255,209,102,' + gl + ')';
+        ctx.beginPath(); ctx.ellipse(-3, -H * 0.68, 2.2, 1.5, -0.2, 0, TAU); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(3, -H * 0.68, 2.2, 1.5, 0.2, 0, TAU); ctx.fill();
+        // hat
+        ctx.beginPath(); ctx.ellipse(0, -H * 0.75, 17, 5.4, -0.05, 0, TAU);
+        ctx.fillStyle = '#8c2740'; ctx.fill();
+        ctx.strokeStyle = C.ink; ctx.lineWidth = 2.2; ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(-10, -H * 0.77);
+        ctx.quadraticCurveTo(-4, -H * 0.98, 9, -H * 1.02);
+        ctx.quadraticCurveTo(11, -H * 0.9, 10, -H * 0.77);
+        ctx.closePath();
+        ctx.fillStyle = '#8c2740'; ctx.fill(); ctx.stroke();
+        // staff + stolen orb
+        const sx = 15, sy = -H * 0.5;
+        ctx.strokeStyle = '#4a3020'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(sx, sy + 16); ctx.lineTo(sx + 3, sy - 16); ctx.stroke();
+        const oc = r.stolen
+            ? (r.stolen.kind === 'spell' ? SPELLS[r.stolen.key].rgb : ELEMS[r.stolen.type].rgb)
+            : [168, 107, 214];
+        drawGlow(oc[0], oc[1], oc[2], sx + 3, sy - 18, 24, 0.7);
+        ctx.beginPath(); ctx.arc(sx + 3, sy - 18, 4.4, 0, TAU);
+        ctx.fillStyle = 'rgb(' + oc[0] + ',' + oc[1] + ',' + oc[2] + ')'; ctx.fill();
+        ctx.strokeStyle = C.ink; ctx.lineWidth = 1.4; ctx.stroke();
+        ctx.restore();
+        // steal timer
+        if (!r.stolen) return;
+        const k = clamp(r.flee / 16, 0, 1);
+        ctx.save();
+        ctx.translate(r.x, r.y - 100);
+        ctx.fillStyle = 'rgba(14,20,16,0.6)';
+        roundRectPath(-25, -5, 50, 9, 5); ctx.fill();
+        ctx.fillStyle = k < 0.35 ? '#ff8a8a' : '#f0c04a';
+        roundRectPath(-23, -3, 46 * k, 5, 3); ctx.fill();
+        ctx.restore();
+    }
+
+    function drawBoss() {
+        const b = boss, t = S.t;
+        if (!b || b.dead) return;
+        const behind = player.y < b.y && dist2(player.x, player.y, b.x, b.y) < 115 * 115;
+        const a = clamp(b.fade, 0.06, 1) * (behind ? 0.74 : 1);
+        const hurt = b.hurt > 0;
+        const K = 1.3;
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.translate(b.x, b.y + Math.sin(t * 1.5) * 1.6);
+        drawShadow(0, 0, 42, 13, 0.34 * a);
+        ctx.scale(K, K);
+        const bodyG = ctx.createLinearGradient(0, -110, 0, 0);
+        bodyG.addColorStop(0, hurt ? '#b7a6dd' : '#63507f');
+        bodyG.addColorStop(0.5, hurt ? '#9c88c9' : '#3c2d54');
+        bodyG.addColorStop(1, hurt ? '#6d5a94' : '#1b1427');
+        const dark = hurt ? '#8a76b8' : '#2a1f3c';
+        const ink = '#0d0816';
+        ctx.lineJoin = 'round';
+        // legs
+        ctx.strokeStyle = ink; ctx.lineWidth = 3;
+        for (const sx of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(sx * 24, -2);
+            ctx.quadraticCurveTo(sx * 30, -20, sx * 26, -40);
+            ctx.lineTo(sx * 8, -40);
+            ctx.quadraticCurveTo(sx * 6, -18, sx * 5, -2);
+            ctx.closePath();
+            ctx.fillStyle = dark; ctx.fill(); ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(sx * 32, 2);
+            ctx.quadraticCurveTo(sx * 36, -9, sx * 22, -8);
+            ctx.lineTo(sx * 6, -8);
+            ctx.quadraticCurveTo(sx * 9, 2, sx * 14, 3);
+            ctx.closePath();
+            ctx.fillStyle = hurt ? '#8a76b8' : '#241a33'; ctx.fill(); ctx.stroke();
+        }
+        // torso
+        ctx.beginPath();
+        ctx.moveTo(-38, -94);
+        ctx.quadraticCurveTo(-50, -112, -24, -120);
+        ctx.quadraticCurveTo(0, -128, 24, -120);
+        ctx.quadraticCurveTo(50, -112, 38, -94);
+        ctx.quadraticCurveTo(32, -62, 22, -36);
+        ctx.quadraticCurveTo(0, -26, -22, -36);
+        ctx.quadraticCurveTo(-32, -62, -38, -94);
+        ctx.closePath();
+        ctx.fillStyle = bodyG; ctx.fill(); ctx.stroke();
+        // chest plate ridge
+        ctx.strokeStyle = hurt ? '#ffffff' : 'rgba(160,140,200,0.35)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-20, -104);
+        ctx.quadraticCurveTo(0, -88, 20, -104);
+        ctx.stroke();
+        // arms + fists
+        const sw = Math.sin(t * 1.3) * 3;
+        ctx.strokeStyle = dark;
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 14;
+        for (const sx of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(sx * 34, -96);
+            ctx.quadraticCurveTo(sx * 48, -72 + sw * sx, sx * 44, -46);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(sx * 44, -42, 10, 0, TAU);
+            ctx.fillStyle = dark; ctx.fill();
+            ctx.strokeStyle = ink; ctx.lineWidth = 2.4; ctx.stroke();
+            ctx.strokeStyle = dark; ctx.lineWidth = 14;
+        }
+        // head sunk between the shoulders
+        ctx.beginPath(); ctx.ellipse(0, -108, 15, 13, 0, 0, TAU);
+        ctx.fillStyle = hurt ? '#a592cf' : '#332645';
+        ctx.fill();
+        ctx.strokeStyle = ink; ctx.lineWidth = 3; ctx.stroke();
+        // brow
+        ctx.beginPath();
+        ctx.moveTo(-14, -113); ctx.quadraticCurveTo(0, -119, 14, -113);
+        ctx.strokeStyle = ink; ctx.lineWidth = 3.4; ctx.stroke();
+        // horns
+        for (const sx of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(sx * 10, -118);
+            ctx.quadraticCurveTo(sx * 26, -126, sx * 30, -144);
+            ctx.quadraticCurveTo(sx * 18, -136, sx * 6, -128);
+            ctx.closePath();
+            ctx.fillStyle = hurt ? '#d8cdf0' : '#c4b184';
+            ctx.fill();
+            ctx.strokeStyle = ink; ctx.lineWidth = 2.6; ctx.stroke();
+        }
+        // eyes
+        const eg = 0.55 + 0.45 * Math.sin(t * 2.4);
+        ctx.globalAlpha = Math.max(a, 0.4);
+        drawGlow(255, 150, 60, -6, -108, 20, 0.45 * eg);
+        drawGlow(255, 150, 60, 6, -108, 20, 0.45 * eg);
+        ctx.fillStyle = '#ffb347';
+        ctx.beginPath(); ctx.ellipse(-6, -108, 3.6, 2.1, -0.12, 0, TAU); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(6, -108, 3.6, 2.1, 0.12, 0, TAU); ctx.fill();
+        ctx.globalAlpha = a;
+        // jaw + teeth
+        ctx.fillStyle = hurt ? '#8a76b8' : '#1b1427';
+        ctx.beginPath(); ctx.ellipse(0, -99, 8, 4.4, 0, 0, TAU); ctx.fill();
+        ctx.strokeStyle = '#efe6cf'; ctx.lineWidth = 1.6;
+        for (let i = -1; i <= 1; i++) {
+            ctx.beginPath();
+            ctx.moveTo(i * 3.4, -101); ctx.lineTo(i * 3.4, -97);
+            ctx.stroke();
+        }
+        // chain band
+        ctx.strokeStyle = hurt ? '#ffffff' : '#8a8272';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-22, -88);
+        ctx.quadraticCurveTo(0, -74, 22, -88);
+        ctx.stroke();
+        for (let i = 0; i < 5; i++) {
+            const q = i / 4;
+            const cx2 = lerp(-20, 20, q);
+            const cy2 = -84 + Math.sin(q * Math.PI) * 9;
+            ctx.beginPath(); ctx.arc(cx2, cy2, 2.4, 0, TAU); ctx.stroke();
+        }
+        ctx.restore();
+        ctx.globalAlpha = 1;
+    }
+
     // ---------- input ----------
     const input = { stick: null, cast: null };
 
@@ -1147,6 +1887,11 @@ export function mountGame(canvas, opts = {}) {
     function startArena() {
         S.wave = 1;
         S.waveT = 0;
+        rival = null;
+        boss = null;
+        bolts = [];
+        orbs = [];
+        S.light = 1;
         enemies = enemies.filter(e => e.arena);
         spawnWaveEnemies();
         setMode('arena');
@@ -1209,6 +1954,15 @@ export function mountGame(canvas, opts = {}) {
         }
         player.x = clamp(player.x, 20, WORLD.w - 20);
         player.y = clamp(player.y, 40, WORLD.h - 20);
+        if (S.mode === 'arena') {
+            const ax = player.x - gate.x, ay = player.y - (gate.y + 120);
+            const ex = ax / 132, ey = ay / 190;
+            const ed = Math.hypot(ex, ey);
+            if (ed > 1) {
+                player.x = gate.x + ex / ed * 132;
+                player.y = gate.y + 120 + ey / ed * 190;
+            }
+        }
 
         // aim + cast charge
         const c = input.cast;
@@ -1239,7 +1993,7 @@ export function mountGame(canvas, opts = {}) {
             s.trail.push({ x: s.x, y: s.y, life: 0.32 });
             if (s.trail.length > 14) s.trail.shift();
             if (k >= 1) {
-                burstAt(s.tx, s.ty, s.power);
+                burstAt(s.tx, s.ty, s.power, s.spell);
                 shots.splice(i, 1);
             }
         }
@@ -1289,7 +2043,8 @@ export function mountGame(canvas, opts = {}) {
                 dx += ox; dy += oy;
                 const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
             }
-            const sp = e.sp * (S.mode === 'arena' ? 1.05 : 0.85);
+            e.slow = Math.max(0, (e.slow || 0) - dt);
+            const sp = e.sp * (S.mode === 'arena' ? 1.05 : 0.85) * (e.slow > 0 ? 0.45 : 1);
             e.x += (dx * sp + e.kx) * dt;
             e.y += (dy * sp + e.ky) * dt;
             e.kx *= 0.86; e.ky *= 0.86;
@@ -1297,38 +2052,41 @@ export function mountGame(canvas, opts = {}) {
             e.x = clamp(e.x, 20, WORLD.w - 20); e.y = clamp(e.y, 40, WORLD.h - 20);
             // touch player
             if (d < e.r + 12 && player.invuln <= 0) {
-                player.invuln = 1.9;
-                S.hp--;
-                S.hurtFlash = 1;
-                S.shake = Math.max(S.shake, 9);
-                Audio.hurt();
                 e.dead = true;
                 for (let i = 0; i < 8; i++) {
                     const a = Math.random() * TAU;
                     spawnPart(e.x, e.y - 8, Math.cos(a) * 70, Math.sin(a) * 70 - 30, 0.5, 2.5, '#ff8a8a', 'dot');
                 }
-                if (S.hp <= 0) {
-                    setMode('down');
-                    S.downT = 0;
-                }
+                hurtPlayer(1);
             }
         }
         enemies = enemies.filter(e => !e.dead || (e.dead && (e.deadT = (e.deadT || 0) + dt) < 0.1));
         player.invuln = Math.max(0, player.invuln - dt);
 
+        // staff light, companion, rival, boss
+        lightTick(dt);
+        updateCat(dt);
+        updateOrbs(dt);
+        updateRival(dt);
+        updateBoss(dt);
+
         // seeds
         for (const s of seeds) {
             if (s.got) continue;
-            if (dist2(player.x, player.y - 10, s.x, s.y - 14) < 30 * 30) {
-                s.got = true;
-                S.seeds++;
-                Audio.pickup();
-                addFloatText(s.x, s.y - 34, S.seeds === 1 ? 'دايرة أوسع' : S.seeds === 2 ? 'تجميع أسرع' : 'البوابة فتحت', '#fff6b8');
-                for (let i = 0; i < 16; i++) {
-                    const a = Math.random() * TAU, sp = 40 + Math.random() * 90;
-                    spawnPart(s.x, s.y - 14, Math.cos(a) * sp, Math.sin(a) * sp - 30, 0.7, 2.6, '#fff6b8', 'mote');
+            if (dist2(player.x, player.y - 10, s.x, s.y - 14) < 30 * 30) collectSeed(s, false);
+        }
+
+        // سراج's hexes
+        for (let i = bolts.length - 1; i >= 0; i--) {
+            const b = bolts[i];
+            b.t += dt;
+            if (b.t >= b.dur) {
+                bolts.splice(i, 1);
+                for (let j = 0; j < 9; j++) {
+                    const a = Math.random() * TAU;
+                    spawnPart(b.tx, b.ty, Math.cos(a) * 60, Math.sin(a) * 60 - 25, 0.5, 2.2, '#b39ddb', 'dot');
                 }
-                if (S.seeds >= 3) { gate.open = true; S.banner = { text: 'البوابة فتحت', t: 2.2 }; }
+                if (dist2(b.tx, b.ty, player.x, player.y - 12) < 42 * 42) hurtPlayer(1);
             }
         }
 
@@ -1340,11 +2098,12 @@ export function mountGame(canvas, opts = {}) {
         // arena waves
         if (S.mode === 'arena') {
             S.waveT += dt;
-            const alive = enemies.filter(e => !e.dead).length;
+            const alive = enemies.filter(e => !e.dead).length + (rival ? 1 : 0) + (boss && !boss.dead ? 1 : 0);
             if (alive === 0) {
                 if (S.wave < 3) {
                     S.wave++;
                     spawnWaveEnemies();
+                    if (S.wave === 3) spawnBoss();
                     S.banner = { text: S.wave === 2 ? 'الموجة التانية' : 'الموجة التالتة', t: 1.5 };
                 } else if (S.modeT > 1.5) {
                     S.done = true;
@@ -1352,6 +2111,10 @@ export function mountGame(canvas, opts = {}) {
                     Audio.win();
                     S.banner = { text: 'خلصت', t: 3 };
                     enemies = [];
+                    rival = null;
+                    boss = null;
+                    bolts = [];
+                    orbs = [];
                 }
             }
         }
@@ -1379,6 +2142,10 @@ export function mountGame(canvas, opts = {}) {
             S.downT += dt;
             if (S.downT > 1.8) {
                 S.hp = 3;
+                S.light = 1;
+                rival = null;
+                boss = null;
+                bolts = [];
                 player.x = spawnPoint.x; player.y = spawnPoint.y;
                 enemies = [];
                 setMode('play');
@@ -1508,6 +2275,25 @@ export function mountGame(canvas, opts = {}) {
                 ctx.beginPath(); ctx.ellipse(d.x, d.y, d.r * 0.55, d.r * 0.24, 0, 0, TAU); ctx.fill();
                 ctx.globalAlpha = 1;
                 ctx.globalCompositeOperation = 'source-over';
+            } else if (d.type === 'burn') {
+                ctx.globalAlpha = 0.42 * Math.min(1, k * 2.5);
+                ctx.fillStyle = '#2c1a12';
+                ctx.beginPath(); ctx.ellipse(d.x, d.y, d.r * 0.62, d.r * 0.26, 0, 0, TAU); ctx.fill();
+                ctx.globalAlpha = 0.3 * k;
+                drawGlow(255, 140, 60, d.x, d.y, d.r * 0.7, 0.25 * k);
+                ctx.globalAlpha = 1;
+            } else if (d.type === 'ice') {
+                ctx.globalAlpha = 0.42 * Math.min(1, k * 2.5);
+                ctx.fillStyle = '#cfeaff';
+                ctx.beginPath(); ctx.ellipse(d.x, d.y, d.r * 0.7, d.r * 0.3, 0, 0, TAU); ctx.fill();
+                ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.2;
+                ctx.beginPath(); ctx.ellipse(d.x, d.y, d.r * 0.7, d.r * 0.3, 0, 0, TAU); ctx.stroke();
+                ctx.globalAlpha = 1;
+            } else if (d.type === 'wet') {
+                ctx.globalAlpha = 0.3 * Math.min(1, k * 2.5);
+                ctx.fillStyle = '#7fd3f0';
+                ctx.beginPath(); ctx.ellipse(d.x, d.y, d.r * 0.75, d.r * 0.32, 0, 0, TAU); ctx.fill();
+                ctx.globalAlpha = 1;
             } else {
                 drawMagicCircle(d.x, d.y, d.r, 0.6, 0.5 * k * k);
             }
@@ -1526,6 +2312,10 @@ export function mountGame(canvas, opts = {}) {
         list.push({ y: gate.y, k: 'gate' });
         for (const s of seeds) if (!s.got && inView(s.x, s.y)) list.push({ y: s.y, k: 'seed', o: s });
         for (const e of enemies) if (!e.dead && inView(e.x, e.y)) list.push({ y: e.y, k: 'enemy', o: e });
+        for (const o of orbs) if (!o.got && inView(o.x, o.y)) list.push({ y: o.y, k: 'orb', o });
+        if (rival && inView(rival.x, rival.y)) list.push({ y: rival.y, k: 'rival' });
+        if (boss && !boss.dead && inView(boss.x, boss.y)) list.push({ y: boss.y, k: 'boss' });
+        if (inView(cat.x, cat.y)) list.push({ y: cat.y, k: 'cat' });
         list.push({ y: player.y, k: 'player' });
         list.sort((a, b) => a.y - b.y);
         for (const it of list) {
@@ -1539,6 +2329,10 @@ export function mountGame(canvas, opts = {}) {
             else if (it.k === 'gate') drawGate();
             else if (it.k === 'seed') drawSeed(it.o);
             else if (it.k === 'enemy') drawEnemy(it.o);
+            else if (it.k === 'orb') drawOrb(it.o);
+            else if (it.k === 'rival') drawRival();
+            else if (it.k === 'boss') drawBoss();
+            else if (it.k === 'cat') drawCat();
             else drawPlayer();
         }
 
@@ -1553,11 +2347,47 @@ export function mountGame(canvas, opts = {}) {
                 const k = i / s.trail.length;
                 drawGlow(255, 236, 140, t.x, t.y, 10 + 16 * k, 0.16 * k);
             }
-            drawGlow(255, 255, 220, s.x, s.y, 26 + 14 * s.power, 0.85);
+            const scr = s.spell && SPELLS[s.spell] ? SPELLS[s.spell].rgb : [255, 255, 220];
+            const scc = s.spell && SPELLS[s.spell] ? SPELLS[s.spell].col : '#ffe86b';
+            drawGlow(scr[0], scr[1], scr[2], s.x, s.y, 26 + 14 * s.power, 0.85);
             ctx.beginPath(); ctx.arc(s.x, s.y, 5 + 3 * s.power, 0, TAU);
             ctx.fillStyle = '#ffffff'; ctx.fill();
             ctx.beginPath(); ctx.arc(s.x, s.y, 3 + 1.6 * s.power, 0, TAU);
-            ctx.fillStyle = '#ffe86b'; ctx.fill();
+            ctx.fillStyle = scc; ctx.fill();
+        }
+
+        for (const b of bolts) {
+            const k = Math.min(1, b.t / b.dur);
+            const bx = lerp(b.x, b.tx, k), by = lerp(b.y, b.ty, k) - Math.sin(k * Math.PI) * 20;
+            drawGlow(168, 90, 220, bx, by, 24, 0.8);
+            ctx.beginPath(); ctx.arc(bx, by, 4.2, 0, TAU);
+            ctx.fillStyle = '#d9b8ff'; ctx.fill();
+            ctx.strokeStyle = C.ink; ctx.lineWidth = 1.3; ctx.stroke();
+        }
+
+        if (S.arcs && S.arcs.length) {
+            ctx.globalCompositeOperation = 'lighter';
+            for (let i = S.arcs.length - 1; i >= 0; i--) {
+                const a2 = S.arcs[i];
+                a2.life -= 0.016;
+                if (a2.life <= 0) { S.arcs.splice(i, 1); continue; }
+                const kk = a2.life / a2.max;
+                ctx.globalAlpha = 0.85 * kk;
+                ctx.strokeStyle = '#dff0ff';
+                ctx.lineWidth = 1.4 + 2.4 * kk;
+                ctx.beginPath();
+                ctx.moveTo(a2.x1, a2.y1);
+                const seg = 4;
+                for (let j = 1; j <= seg; j++) {
+                    const q = j / seg;
+                    const nx = lerp(a2.x1, a2.x2, q) + (j < seg ? (Math.random() - 0.5) * 18 : 0);
+                    const ny = lerp(a2.y1, a2.y2, q) + (j < seg ? (Math.random() - 0.5) * 14 : 0);
+                    ctx.lineTo(nx, ny);
+                }
+                ctx.stroke();
+            }
+            ctx.globalAlpha = 1;
+            ctx.globalCompositeOperation = 'source-over';
         }
 
         // burst flash, core and beams
@@ -1732,12 +2562,59 @@ export function mountGame(canvas, opts = {}) {
         if (gradeC) { ctx.globalAlpha = 0.9; ctx.drawImage(gradeC, 0, 0, cssW, cssH); ctx.globalAlpha = 1; }
         if (vignetteC) ctx.drawImage(vignetteC, 0, 0, cssW, cssH);
 
+        const litNow = S.light === undefined ? 1 : S.light;
+        if (litNow < 0.42) {
+            const dk = (0.42 - litNow) / 0.42;
+            ctx.fillStyle = 'rgba(8,12,28,' + (0.6 * dk) + ')';
+            ctx.fillRect(0, 0, cssW, cssH);
+        }
+        if (S.flashT > 0) {
+            S.flashT = Math.max(0, S.flashT - 0.016);
+            ctx.fillStyle = 'rgba(255,255,255,' + (0.5 * S.flashT) + ')';
+            ctx.fillRect(0, 0, cssW, cssH);
+        }
+
         if (S.hurtFlash > 0) {
             ctx.fillStyle = 'rgba(210,40,60,' + (0.28 * S.hurtFlash) + ')';
             ctx.fillRect(0, 0, cssW, cssH);
         }
 
         for (let i = 0; i < 3; i++) heart(16 * hs + i * 22 * hs, 22 * hs, 2.1 * hs, i < S.hp);
+
+        // ضو العصاية
+        const lw = 84 * hs, lh = 7 * hs, lx = 16 * hs, ly = 37 * hs;
+        const lit = S.light === undefined ? 1 : S.light;
+        ctx.fillStyle = 'rgba(12,24,14,0.55)';
+        roundRectPath(lx - 2 * hs, ly - 2 * hs, lw + 4 * hs, lh + 4 * hs, (lh + 4 * hs) / 2); ctx.fill();
+        ctx.fillStyle = lit < 0.3 ? '#ff8a6b' : '#ffe86b';
+        roundRectPath(lx, ly, Math.max(3 * hs, lw * lit), lh, lh / 2); ctx.fill();
+        drawGlow(255, 232, 107, lx - 6 * hs, ly + lh / 2, 14 * hs, 0.45 + 0.25 * lit);
+
+        // العنصر / التعويذة في اليد
+        let chipBottom = ly + 8 * hs;
+        if (S.elem || S.spell) {
+            const spI = S.spell ? SPELLS[S.spell.key] : null;
+            const elI = S.elem ? ELEMS[S.elem] : null;
+            const chipCol = spI ? spI.col : elI.col;
+            const chipName = spI ? spI.name + ' ×' + S.spell.casts : elI.name + ' لوحدها';
+            ctx.font = '700 ' + (11 * hs) + 'px "Noto Kufi Arabic","Noto Sans Arabic",system-ui,sans-serif';
+            const cw = ctx.measureText(chipName).width + 24 * hs;
+            const cy2 = ly + 22 * hs;
+            ctx.fillStyle = 'rgba(12,24,14,0.62)';
+            roundRectPath(lx, cy2 - 9 * hs, cw, 18 * hs, 9 * hs); ctx.fill();
+            ctx.beginPath(); ctx.arc(lx + cw - 9 * hs, cy2, 4.6 * hs, 0, TAU);
+            ctx.fillStyle = chipCol; ctx.fill();
+            ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 1; ctx.stroke();
+            label(chipName, lx + (cw - 14 * hs) / 2, cy2, 11 * hs, '#ffffff');
+            chipBottom = cy2 + 11 * hs;
+        }
+        for (let i = 0; i < S.discovered.length; i++) {
+            const spD = SPELLS[S.discovered[i]];
+            const dx2 = lx + 7 * hs + i * 16 * hs;
+            ctx.beginPath(); ctx.arc(dx2, chipBottom + 9 * hs, 5.6 * hs, 0, TAU);
+            ctx.fillStyle = spD.col; ctx.fill();
+            ctx.strokeStyle = 'rgba(20,30,20,0.65)'; ctx.lineWidth = 1.3; ctx.stroke();
+        }
         // mute toggle
         const mx = cssW - 26 * hs, my = 56 * hs;
         ctx.globalAlpha = 0.85;
@@ -1775,6 +2652,25 @@ export function mountGame(canvas, opts = {}) {
             ctx.fill();
             ctx.strokeStyle = 'rgba(20,35,20,0.6)'; ctx.lineWidth = 1.4; ctx.stroke();
             ctx.globalAlpha = 1;
+        }
+
+        if (boss && !boss.dead) {
+            const bw = Math.min(cssW * 0.66, 220 * hs), bh = 10 * hs;
+            const bx = cssW / 2 - bw / 2, by = cssH - 52 * hs;
+            label('الغول اللي تحت البوابة', cssW / 2, by - 11 * hs, 11 * hs, '#ffd8a8');
+            ctx.fillStyle = 'rgba(12,16,24,0.62)';
+            roundRectPath(bx - 3 * hs, by - 3 * hs, bw + 6 * hs, bh + 6 * hs, 6 * hs); ctx.fill();
+            const bk = clamp(boss.hp / boss.maxHp, 0, 1);
+            const bgrd = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+            bgrd.addColorStop(0, '#ff8a4b');
+            bgrd.addColorStop(1, '#ffd166');
+            ctx.fillStyle = bgrd;
+            roundRectPath(bx, by, Math.max(2, bw * bk), bh, 4 * hs); ctx.fill();
+            if (boss.fade < 0.5) {
+                ctx.globalAlpha = 0.7 + 0.3 * Math.sin(S.t * 6);
+                label('نوّر العصاية تقدر تضربه', cssW / 2, by + 22 * hs, 11 * hs, '#ffe86b');
+                ctx.globalAlpha = 1;
+            }
         }
 
         const st = input.stick;
@@ -1823,8 +2719,9 @@ export function mountGame(canvas, opts = {}) {
             ctx.fillRect(0, 0, cssW, cssH);
             const pulse = 0.5 + 0.5 * Math.sin(S.t * 2.4);
             drawGlow(255, 236, 140, cssW / 2, cssH * 0.34, 120, 0.16 + pulse * 0.1);
-            label('ضوّ', cssW / 2, cssH * 0.33, 50 * hs, '#fff6b8');
-            label('ساحر في مرج مفتوح', cssW / 2, cssH * 0.42, 15 * hs, '#eaf3da');
+            label('ضوّ', cssW / 2, cssH * 0.29, 50 * hs, '#fff6b8');
+            label('ساحر في مرج مفتوح', cssW / 2, cssH * 0.375, 15 * hs, '#eaf3da');
+            label('جمّع عنصرين ← تعويذة جديدة', cssW / 2, cssH * 0.425, 12 * hs, '#ffe86b');
             ctx.globalAlpha = 0.6 + pulse * 0.4;
             label('المس الشاشة تبدأ', cssW / 2, cssH * 0.62, 15 * hs, '#ffffff');
             ctx.globalAlpha = 1;
@@ -2044,6 +2941,18 @@ export function mountGame(canvas, opts = {}) {
         setMuted(v) { S.muted = v; Audio.setMuted(v); },
         debugBurst(x, y, p) { burstAt(x, y, p === undefined ? 1 : p); },
         debugSeeds(n) { S.seeds = n; if (n >= 3) gate.open = true; },
+        debugOrb(type) {
+            if (type === 'light' || ELEMS[type]) spawnOrb(type, player.x + 34, player.y);
+            else grantSpell(type, { x: player.x, y: player.y });
+        },
+        debugCast(wx, wy, p) { fireAt(wx, wy, p === undefined ? 1 : p); },
+        debugRival() { spawnRival(); },
+        debugWhere() { return { px: player.x, py: player.y, gx: gate.x, gy: gate.y, cx: cam.x, cy: cam.y, vw: viewW, vh: viewH, rival: rival ? { x: rival.x, y: rival.y, hp: rival.hp } : null, boss: boss ? { x: boss.x, y: boss.y, hp: boss.hp } : null, enemies: enemies.filter(e => !e.dead).map(e => ({ x: Math.round(e.x), y: Math.round(e.y), hp: e.hp })) }; },
+        debugBoss() { spawnBoss(); },
+        debugLight(v) { S.light = v; },
+        debugArena() { startArena(); },
+        debugKillBoss() { if (boss) damageBoss(99); },
+        debugState() { return { light: S.light, elem: S.elem, spell: S.spell, discovered: S.discovered, rival: !!rival, boss: boss ? boss.hp : null, orbs: orbs.length, seeds: S.seeds, wave: S.wave }; },
         debugClear() { for (const e of enemies) e.dead = true; },
         debugTeleport(x, y) { player.x = x; player.y = y; },
         freeze(sec) { S.hitStop = sec === undefined ? 999 : sec; },
