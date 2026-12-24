@@ -2803,8 +2803,8 @@ export function mountGame(canvas, opts = {}) {
         drawShadow(0, 0, 54, 17, 0.3);
         ctx.scale(K * (b.ang > Math.PI / 2 || b.ang < -Math.PI / 2 ? -1 : 1), K);
         ctx.translate(0, breathe);
-        const stone = hurt ? '#e8e2d0' : '#6d7a5e';
-        const stoneL = hurt ? '#ffffff' : '#8f9c7e';
+        const stone = hurt ? '#e8e2d0' : '#5a6750';
+        const stoneL = hurt ? '#ffffff' : '#78866a';
         const dark = hurt ? '#d8d0b8' : '#3c4534';
         const ink = '#1a2018';
         ctx.strokeStyle = ink;
@@ -2890,9 +2890,9 @@ export function mountGame(canvas, opts = {}) {
         ctx.beginPath(); ctx.arc(63, -70, 1.5, 0, TAU);
         ctx.fillStyle = '#3a1f0a'; ctx.fill();
         // moss
-        ctx.fillStyle = 'rgba(96,160,80,0.5)';
-        ctx.beginPath(); ctx.ellipse(-14, -72, 16, 5, 0.1, 0, TAU); ctx.fill();
-        ctx.beginPath(); ctx.ellipse(10, -40, 12, 4, -0.2, 0, TAU); ctx.fill();
+        ctx.fillStyle = 'rgba(74,124,62,0.85)';
+        ctx.beginPath(); ctx.ellipse(-14, -74, 16, 4.5, 0.1, 0, TAU); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(12, -38, 11, 3.5, -0.2, 0, TAU); ctx.fill();
         ctx.restore();
         // hp bar above it when hurt
         if (b.hp < b.maxHp) {
